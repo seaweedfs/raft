@@ -336,37 +336,51 @@ func TestServerPrevoteWithoutKnownLeaderKeepsElectionTimeout(t *testing.T) {
 	}
 }
 
-// A follower whose peers changed within an election timeout may not know all
-// of them yet, so its leader's pre-vote does not hurry its campaign.
-func TestServerFollowerWithNewPeersKeepsElectionTimeout(t *testing.T) {
-	prevotes := make(chan time.Time, 8)
-	transporter := &testTransporter{}
-	transporter.sendVoteRequestFunc = func(s Server, peer *Peer, req *RequestVoteRequest) *RequestVoteResponse {
-		prevotes <- time.Now()
-		return newRequestVoteResponse(s.Term(), false)
-	}
-	s := newTestServer("1", transporter)
-	s.SetHeartbeatInterval(10 * time.Millisecond)
-	s.SetElectionTimeout(500 * time.Millisecond)
+// A follower that may not know all its peers, because one changed within an
+// election timeout or one of its last run is missing, does not hurry its
+// campaign on its leader's pre-vote.
+func TestServerFollowerWithIncompletePeersKeepsElectionTimeout(t *testing.T) {
+	for name, setup := range map[string]func(s Server){
+		"peer added after Start": func(s Server) {
+			s.Init()
+			s.AddPeer("ldr", "")
+			s.Start()
+			s.AddPeer("3", "")
+		},
+		"saved peer missing at Start": func(s Server) {
+			writeTestConf(s, "ldr", "3")
+			s.Init()
+			s.AddPeer("ldr", "")
+			s.Start()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			prevotes := make(chan time.Time, 8)
+			transporter := &testTransporter{}
+			transporter.sendVoteRequestFunc = func(s Server, peer *Peer, req *RequestVoteRequest) *RequestVoteResponse {
+				prevotes <- time.Now()
+				return newRequestVoteResponse(s.Term(), false)
+			}
+			s := newTestServer("1", transporter)
+			s.SetHeartbeatInterval(10 * time.Millisecond)
+			s.SetElectionTimeout(500 * time.Millisecond)
+			setup(s)
+			defer s.Stop()
 
-	s.Init()
-	s.AddPeer("ldr", "")
-	s.Start()
-	defer s.Stop()
-	s.AddPeer("3", "")
+			e0, _ := newLogEntry(nil, nil, 1, 2, &testCommand1{Val: "foo", I: 20})
+			s.AppendEntries(newAppendEntriesRequest(2, 0, 0, 0, "ldr", []*LogEntry{e0}))
+			heard := time.Now()
+			s.RequestVote(newRequestVoteRequest(3, "ldr", 1, 2, true))
 
-	e0, _ := newLogEntry(nil, nil, 1, 2, &testCommand1{Val: "foo", I: 20})
-	s.AppendEntries(newAppendEntriesRequest(2, 0, 0, 0, "ldr", []*LogEntry{e0}))
-	heard := time.Now()
-	s.RequestVote(newRequestVoteRequest(3, "ldr", 1, 2, true))
-
-	select {
-	case at := <-prevotes:
-		if waited := at.Sub(heard); waited < s.ElectionTimeout() {
-			t.Fatalf("Server campaigned %v after its leader, before its election timeout", waited)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("Server did not campaign after its election timeout")
+			select {
+			case at := <-prevotes:
+				if waited := at.Sub(heard); waited < s.ElectionTimeout() {
+					t.Fatalf("Server campaigned %v after its leader, before its election timeout", waited)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("Server did not campaign after its election timeout")
+			}
+		})
 	}
 }
 

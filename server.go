@@ -134,9 +134,10 @@ type server struct {
 
 	// resumed is set when Start finds a saved log and every peer of the last
 	// run, for the first follower loop after it.
-	resumed        bool
-	savedPeers     []string
-	peersChangedAt time.Time
+	resumed           bool
+	savedPeers        []string
+	missingSavedPeers bool
+	peersChangedAt    time.Time
 
 	stopped           chan bool
 	c                 chan *ev
@@ -394,7 +395,7 @@ func (s *server) hasPeers(names []string) bool {
 			return false
 		}
 	}
-	return len(names) > 0
+	return true
 }
 
 // peersUnchangedFor reports whether no peer was added or removed while
@@ -488,6 +489,7 @@ func (s *server) Start() error {
 	// because it is closed at `Stop`.
 	s.stopped = make(chan bool)
 	s.setState(Follower)
+	s.missingSavedPeers = !s.hasPeers(s.savedPeers)
 
 	// If no log entries exist then
 	// 1. wait for AEs from another node
@@ -500,7 +502,7 @@ func (s *server) Start() error {
 		// if no AEs received.
 	} else {
 		s.debugln("start from previous saved state")
-		s.resumed = s.hasPeers(s.savedPeers)
+		s.resumed = len(s.savedPeers) > 0 && !s.missingSavedPeers
 	}
 
 	debugln(s.GetState())
@@ -807,7 +809,7 @@ func (s *server) followerLoop() {
 
 		case <-campaignSoon:
 			campaignSoon = nil
-			if s.promotable() && s.MemberCount() > 1 && s.peersUnchangedFor(electionTimeout) {
+			if s.promotable() && s.MemberCount() > 1 && !s.missingSavedPeers && s.peersUnchangedFor(electionTimeout) {
 				s.setState(Candidate)
 			}
 		}
