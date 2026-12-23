@@ -375,6 +375,7 @@ func TestServerFollowerWithNewPeersKeepsElectionTimeout(t *testing.T) {
 func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
 	var mu sync.Mutex
 	lookup := map[string]Server{}
+	leaders := map[string]string{}
 	peer := func(name string) Server {
 		mu.Lock()
 		defer mu.Unlock()
@@ -402,6 +403,11 @@ func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
 		mu.Lock()
 		lookup[s.Name()] = s
 		mu.Unlock()
+		s.AddEventListener(LeaderChangeEventType, func(e Event) {
+			mu.Lock()
+			leaders[s.Name()] = e.Value().(string)
+			mu.Unlock()
+		})
 		s.Init()
 		for _, name := range names {
 			s.AddPeer(name, "")
@@ -444,6 +450,18 @@ func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
 
 	old := waitForLeader(2 * electionTimeout)
 	old.Do(&testCommand1{Val: "bar", I: 1})
+	knowsOld := func(name string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return leaders[name] == old.Name()
+	}
+	for _, name := range names {
+		for deadline := time.Now().Add(time.Second); !knowsOld(name); time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not learn leader %s", name, old.Name())
+			}
+		}
+	}
 	old.Stop()
 	restarted := newTestServerWithPath(old.Name(), transporter, old.Path())
 	restartedAt := time.Now()
