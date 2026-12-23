@@ -817,7 +817,7 @@ func (s *server) followerLoop() {
 
 		case <-campaignSoon:
 			campaignSoon = nil
-			if s.promotable() && s.MemberCount() > 1 && !s.missingSavedPeers && s.peersUnchangedFor(electionTimeout) {
+			if s.promotable() && s.MemberCount() > 1 && !s.missingSavedPeers && s.peersUnchangedFor(s.ElectionTimeout()) {
 				s.setState(Candidate)
 			}
 		}
