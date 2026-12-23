@@ -132,8 +132,8 @@ type server struct {
 	// within an election timeout of it a pre-vote is denied (leader lease).
 	lastLeaderContact time.Time
 
-	// resumed is set when Start finds a saved log, for the first follower
-	// loop after it.
+	// resumed is set when Start finds a saved log and peers added before it,
+	// for the first follower loop after it.
 	resumed bool
 
 	stopped           chan bool
@@ -479,7 +479,7 @@ func (s *server) Start() error {
 		// if no AEs received.
 	} else {
 		s.debugln("start from previous saved state")
-		s.resumed = true
+		s.resumed = s.MemberCount() > 1
 	}
 
 	debugln(s.GetState())
@@ -786,7 +786,7 @@ func (s *server) followerLoop() {
 
 		case <-campaignSoon:
 			campaignSoon = nil
-			if s.promotable() && s.MemberCount() > 1 {
+			if s.promotable() {
 				s.setState(Candidate)
 			}
 		}

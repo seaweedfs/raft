@@ -210,9 +210,10 @@ func TestServerResumedCampaignsAfterMissedHeartbeats(t *testing.T) {
 	s.SetHeartbeatInterval(10 * time.Millisecond)
 	s.SetElectionTimeout(5 * time.Second)
 
+	s.Init()
+	s.AddPeer("2", "")
 	s.Start()
 	defer s.Stop()
-	s.AddPeer("2", "")
 
 	select {
 	case req := <-prevotes:
@@ -224,20 +225,33 @@ func TestServerResumedCampaignsAfterMissedHeartbeats(t *testing.T) {
 	}
 }
 
-// Without peers yet, a resumed server waits the full election timeout rather
-// than electing itself before the caller adds them.
-func TestServerResumedWithoutPeersWaitsElectionTimeout(t *testing.T) {
+// Peers added after Start may not be all of them yet, so a resumed server
+// that had none at Start waits the full election timeout before campaigning
+// rather than count a quorum among the few it knows.
+func TestServerResumedWithPeersAddedAfterStartWaitsElectionTimeout(t *testing.T) {
+	prevotes := make(chan time.Time, 8)
+	transporter := &testTransporter{}
+	transporter.sendVoteRequestFunc = func(s Server, peer *Peer, req *RequestVoteRequest) *RequestVoteResponse {
+		prevotes <- time.Now()
+		return newRequestVoteResponse(s.Term(), false)
+	}
 	e0, _ := newLogEntry(newLog(), nil, 1, 1, &testCommand1{Val: "foo", I: 20})
-	s := newTestServerWithLog("1", &testTransporter{}, []*LogEntry{e0})
+	s := newTestServerWithLog("1", transporter, []*LogEntry{e0})
 	s.SetHeartbeatInterval(10 * time.Millisecond)
-	s.SetElectionTimeout(5 * time.Second)
+	s.SetElectionTimeout(500 * time.Millisecond)
 
+	started := time.Now()
 	s.Start()
 	defer s.Stop()
+	s.AddPeer("2", "")
 
-	time.Sleep(200 * time.Millisecond)
-	if s.State() != Follower {
-		t.Fatalf("Resumed server without peers left the follower state: %v", s.State())
+	select {
+	case at := <-prevotes:
+		if waited := at.Sub(started); waited < s.ElectionTimeout() {
+			t.Fatalf("Server campaigned after %v, before its election timeout", waited)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Server did not campaign after its election timeout")
 	}
 }
 
@@ -307,7 +321,7 @@ func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
 		return nil
 	}
 
-	const electionTimeout = 3 * time.Second
+	const electionTimeout = 5 * time.Second
 	names := []string{"1", "2", "3"}
 	start := func(s Server) {
 		s.SetElectionTimeout(electionTimeout)
@@ -315,10 +329,11 @@ func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
 		mu.Lock()
 		lookup[s.Name()] = s
 		mu.Unlock()
-		s.Start()
+		s.Init()
 		for _, name := range names {
 			s.AddPeer(name, "")
 		}
+		s.Start()
 	}
 	e0, _ := newLogEntry(newLog(), nil, 1, 1, &testCommand1{Val: "foo", I: 20})
 	for _, name := range names {
