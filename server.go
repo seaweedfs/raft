@@ -133,7 +133,8 @@ type server struct {
 	lastLeaderContact time.Time
 
 	// resumed is set when Start finds a saved log and peers added before it,
-	// for the first follower loop after it.
+	// which it takes as the whole membership, for the first follower loop
+	// after it.
 	resumed bool
 
 	stopped           chan bool
@@ -763,7 +764,7 @@ func (s *server) followerLoop() {
 				// Our leader asking for a vote past its term no longer leads,
 				// most likely after a restart. One of us who kept running
 				// takes over soon instead of waiting out its lease.
-				if req.Prevote && req.CandidateName == s.leader && req.Term > s.currentTerm {
+				if req.Prevote && s.leader != "" && req.CandidateName == s.leader && req.Term > s.currentTerm {
 					s.leader = ""
 					s.DispatchEvent(newEvent(LeaderChangeEventType, s.leader, req.CandidateName))
 					campaignSoon = afterBetween(2*heartbeat, 4*heartbeat)
@@ -786,7 +787,7 @@ func (s *server) followerLoop() {
 
 		case <-campaignSoon:
 			campaignSoon = nil
-			if s.promotable() {
+			if s.promotable() && s.MemberCount() > 1 {
 				s.setState(Candidate)
 			}
 		}

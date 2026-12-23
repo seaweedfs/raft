@@ -297,6 +297,36 @@ func TestServerFollowerTakesOverFromLeaderAskingForVote(t *testing.T) {
 	}
 }
 
+// A pre-vote only tells a follower its leader is gone when it names the
+// leader the follower knows; with no leader known it changes nothing.
+func TestServerPrevoteWithoutKnownLeaderKeepsElectionTimeout(t *testing.T) {
+	prevotes := make(chan time.Time, 8)
+	transporter := &testTransporter{}
+	transporter.sendVoteRequestFunc = func(s Server, peer *Peer, req *RequestVoteRequest) *RequestVoteResponse {
+		prevotes <- time.Now()
+		return newRequestVoteResponse(s.Term(), false)
+	}
+	e0, _ := newLogEntry(newLog(), nil, 1, 1, &testCommand1{Val: "foo", I: 20})
+	s := newTestServerWithLog("1", transporter, []*LogEntry{e0})
+	s.SetHeartbeatInterval(10 * time.Millisecond)
+	s.SetElectionTimeout(500 * time.Millisecond)
+
+	started := time.Now()
+	s.Start()
+	defer s.Stop()
+	s.AddPeer("2", "")
+	s.RequestVote(newRequestVoteRequest(s.Term()+1, "", 1, 1, true))
+
+	select {
+	case at := <-prevotes:
+		if waited := at.Sub(started); waited < s.ElectionTimeout() {
+			t.Fatalf("Server campaigned after %v, before its election timeout", waited)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Server did not campaign after its election timeout")
+	}
+}
+
 // A leader that restarts at once is replaced by one of the servers that kept
 // running within a few heartbeats, well inside the election timeout.
 func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
