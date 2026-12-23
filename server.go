@@ -132,6 +132,10 @@ type server struct {
 	// within an election timeout of it a pre-vote is denied (leader lease).
 	lastLeaderContact time.Time
 
+	// resumed is set when Start finds a saved log, for the first follower
+	// loop after it.
+	resumed bool
+
 	stopped           chan bool
 	c                 chan *ev
 	electionTimeout   time.Duration
@@ -475,6 +479,7 @@ func (s *server) Start() error {
 		// if no AEs received.
 	} else {
 		s.debugln("start from previous saved state")
+		s.resumed = true
 	}
 
 	debugln(s.GetState())
@@ -715,6 +720,16 @@ func (s *server) followerLoop() {
 	electionTimeout := s.ElectionTimeout()
 	timeoutChan := afterBetween(s.ElectionTimeout(), s.ElectionTimeout()*2)
 
+	// A server back from a restart may be the leader the others still wait
+	// on, so it campaigns once it misses a few heartbeats; a live leader keeps
+	// its place through the pre-vote.
+	heartbeat := s.HeartbeatInterval()
+	var campaignSoon <-chan time.Time
+	if s.resumed && 2*heartbeat < electionTimeout {
+		campaignSoon = afterBetween(2*heartbeat, 4*heartbeat)
+	}
+	s.resumed = false
+
 	for s.State() == Follower {
 		s.maybeTakeSnapshot()
 		var err error
@@ -760,6 +775,12 @@ func (s *server) followerLoop() {
 			} else {
 				update = true
 			}
+
+		case <-campaignSoon:
+			campaignSoon = nil
+			if s.promotable() && s.MemberCount() > 1 {
+				s.setState(Candidate)
+			}
 		}
 
 		// Converts to candidate if election timeout elapses without either:
@@ -768,6 +789,7 @@ func (s *server) followerLoop() {
 		if update {
 			since = time.Now()
 			timeoutChan = afterBetween(s.ElectionTimeout(), s.ElectionTimeout()*2)
+			campaignSoon = nil
 		}
 	}
 }

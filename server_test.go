@@ -195,6 +195,52 @@ func TestServerPrevoteDeniedWhileLeaderAlive(t *testing.T) {
 	}
 }
 
+// A server that restarts from a saved log may be the leader its peers still
+// wait on, so it campaigns after a few missed heartbeats, not a full election
+// timeout.
+func TestServerResumedCampaignsAfterMissedHeartbeats(t *testing.T) {
+	prevotes := make(chan *RequestVoteRequest, 8)
+	transporter := &testTransporter{}
+	transporter.sendVoteRequestFunc = func(s Server, peer *Peer, req *RequestVoteRequest) *RequestVoteResponse {
+		prevotes <- req
+		return newRequestVoteResponse(s.Term(), false)
+	}
+	e0, _ := newLogEntry(newLog(), nil, 1, 1, &testCommand1{Val: "foo", I: 20})
+	s := newTestServerWithLog("1", transporter, []*LogEntry{e0})
+	s.SetHeartbeatInterval(10 * time.Millisecond)
+	s.SetElectionTimeout(5 * time.Second)
+
+	s.Start()
+	defer s.Stop()
+	s.AddPeer("2", "")
+
+	select {
+	case req := <-prevotes:
+		if !req.Prevote {
+			t.Fatalf("First request of a resumed server should be a pre-vote: %+v", req)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Resumed server did not campaign within a second")
+	}
+}
+
+// Without peers yet, a resumed server waits the full election timeout rather
+// than electing itself before the caller adds them.
+func TestServerResumedWithoutPeersWaitsElectionTimeout(t *testing.T) {
+	e0, _ := newLogEntry(newLog(), nil, 1, 1, &testCommand1{Val: "foo", I: 20})
+	s := newTestServerWithLog("1", &testTransporter{}, []*LogEntry{e0})
+	s.SetHeartbeatInterval(10 * time.Millisecond)
+	s.SetElectionTimeout(5 * time.Second)
+
+	s.Start()
+	defer s.Stop()
+
+	time.Sleep(200 * time.Millisecond)
+	if s.State() != Follower {
+		t.Fatalf("Resumed server without peers left the follower state: %v", s.State())
+	}
+}
+
 // A pre-vote under a term that is not newer than ours is denied.
 func TestServerPrevoteDeniedOnStaleTerm(t *testing.T) {
 	tmpLog := newLog()
