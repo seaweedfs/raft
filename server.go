@@ -797,6 +797,7 @@ func (s *server) followerLoop() {
 				if req.Prevote && s.leader != "" && req.CandidateName == s.leader && req.Term > s.currentTerm {
 					s.leader = ""
 					s.DispatchEvent(newEvent(LeaderChangeEventType, s.leader, req.CandidateName))
+					heartbeat = s.HeartbeatInterval()
 					campaignSoon = afterBetween(2*heartbeat, 4*heartbeat)
 				}
 			case *SnapshotRequest:
