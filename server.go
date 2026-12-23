@@ -760,6 +760,14 @@ func (s *server) followerLoop() {
 				e.returnValue, update = s.processAppendEntriesRequest(req)
 			case *RequestVoteRequest:
 				e.returnValue, update = s.processRequestVoteRequest(req)
+				// Our leader asking for a vote past its term no longer leads,
+				// most likely after a restart. One of us who kept running
+				// takes over soon instead of waiting out its lease.
+				if req.Prevote && req.CandidateName == s.leader && req.Term > s.currentTerm {
+					s.leader = ""
+					s.DispatchEvent(newEvent(LeaderChangeEventType, s.leader, req.CandidateName))
+					campaignSoon = afterBetween(2*heartbeat, 4*heartbeat)
+				}
 			case *SnapshotRequest:
 				e.returnValue = s.processSnapshotRequest(req)
 			default:

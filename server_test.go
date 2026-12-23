@@ -241,6 +241,131 @@ func TestServerResumedWithoutPeersWaitsElectionTimeout(t *testing.T) {
 	}
 }
 
+// A pre-vote from our own leader past its term means it no longer leads: the
+// follower denies it, forgets that leader and campaigns within a few
+// heartbeats.
+func TestServerFollowerTakesOverFromLeaderAskingForVote(t *testing.T) {
+	prevotes := make(chan *RequestVoteRequest, 8)
+	transporter := &testTransporter{}
+	transporter.sendVoteRequestFunc = func(s Server, peer *Peer, req *RequestVoteRequest) *RequestVoteResponse {
+		prevotes <- req
+		return newRequestVoteResponse(s.Term(), false)
+	}
+	s := newTestServer("1", transporter)
+	s.SetHeartbeatInterval(10 * time.Millisecond)
+	s.SetElectionTimeout(5 * time.Second)
+
+	s.Start()
+	defer s.Stop()
+	s.AddPeer("ldr", "")
+
+	e0, _ := newLogEntry(nil, nil, 1, 2, &testCommand1{Val: "foo", I: 20})
+	s.AppendEntries(newAppendEntriesRequest(2, 0, 0, 0, "ldr", []*LogEntry{e0}))
+
+	if resp := s.RequestVote(newRequestVoteRequest(2, "ldr", 1, 2, true)); resp.VoteGranted || s.Leader() != "ldr" {
+		t.Fatalf("A stale pre-vote from the leader changed the follower: granted %v leader %q", resp.VoteGranted, s.Leader())
+	}
+
+	if resp := s.RequestVote(newRequestVoteRequest(3, "ldr", 1, 2, true)); resp.VoteGranted {
+		t.Fatal("Pre-vote from the leader should be denied while its lease holds")
+	}
+	if s.Leader() != "" || s.Term() != 2 {
+		t.Fatalf("Follower should forget the leader and keep its term: leader %q term %v", s.Leader(), s.Term())
+	}
+
+	select {
+	case req := <-prevotes:
+		if !req.Prevote || req.CandidateName != "1" {
+			t.Fatalf("Follower should campaign with a pre-vote: %+v", req)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Follower did not campaign within a second of its leader asking for a vote")
+	}
+}
+
+// A leader that restarts at once is replaced by one of the servers that kept
+// running within a few heartbeats, well inside the election timeout.
+func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
+	var mu sync.Mutex
+	lookup := map[string]Server{}
+	peer := func(name string) Server {
+		mu.Lock()
+		defer mu.Unlock()
+		return lookup[name]
+	}
+	transporter := &testTransporter{}
+	transporter.sendVoteRequestFunc = func(s Server, p *Peer, req *RequestVoteRequest) *RequestVoteResponse {
+		if to := peer(p.Name); to != nil {
+			return to.RequestVote(req)
+		}
+		return nil
+	}
+	transporter.sendAppendEntriesRequestFunc = func(s Server, p *Peer, req *AppendEntriesRequest) *AppendEntriesResponse {
+		if to := peer(p.Name); to != nil {
+			return to.AppendEntries(req)
+		}
+		return nil
+	}
+
+	const electionTimeout = 3 * time.Second
+	names := []string{"1", "2", "3"}
+	start := func(s Server) {
+		s.SetElectionTimeout(electionTimeout)
+		s.SetHeartbeatInterval(20 * time.Millisecond)
+		mu.Lock()
+		lookup[s.Name()] = s
+		mu.Unlock()
+		s.Start()
+		for _, name := range names {
+			s.AddPeer(name, "")
+		}
+	}
+	e0, _ := newLogEntry(newLog(), nil, 1, 1, &testCommand1{Val: "foo", I: 20})
+	for _, name := range names {
+		start(newTestServerWithLog(name, transporter, []*LogEntry{e0}))
+	}
+	defer func() {
+		for _, name := range names {
+			peer(name).Stop()
+		}
+	}()
+
+	leaderOf := func() Server {
+		for _, name := range names {
+			if s := peer(name); s.State() == Leader {
+				return s
+			}
+		}
+		return nil
+	}
+	waitForLeader := func(within time.Duration) Server {
+		t.Helper()
+		deadline := time.Now().Add(within)
+		for {
+			if s := leaderOf(); s != nil {
+				return s
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("No leader within %v", within)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+
+	old := waitForLeader(2 * electionTimeout)
+	old.Do(&testCommand1{Val: "bar", I: 1})
+	old.Stop()
+	restarted := newTestServerWithPath(old.Name(), transporter, old.Path())
+	restartedAt := time.Now()
+	start(restarted)
+
+	leader := waitForLeader(electionTimeout / 2)
+	if leader.Name() == old.Name() {
+		t.Fatalf("The restarted server led again; a server that kept running should take over")
+	}
+	t.Logf("%s took over from restarted %s in %v", leader.Name(), old.Name(), time.Since(restartedAt))
+}
+
 // A pre-vote under a term that is not newer than ours is denied.
 func TestServerPrevoteDeniedOnStaleTerm(t *testing.T) {
 	tmpLog := newLog()
