@@ -276,9 +276,10 @@ func TestServerFollowerTakesOverFromLeaderAskingForVote(t *testing.T) {
 	s.SetHeartbeatInterval(10 * time.Millisecond)
 	s.SetElectionTimeout(5 * time.Second)
 
+	s.Init()
+	s.AddPeer("ldr", "")
 	s.Start()
 	defer s.Stop()
-	s.AddPeer("ldr", "")
 
 	e0, _ := newLogEntry(nil, nil, 1, 2, &testCommand1{Val: "foo", I: 20})
 	s.AppendEntries(newAppendEntriesRequest(2, 0, 0, 0, "ldr", []*LogEntry{e0}))
@@ -318,16 +319,51 @@ func TestServerPrevoteWithoutKnownLeaderKeepsElectionTimeout(t *testing.T) {
 	s.SetHeartbeatInterval(10 * time.Millisecond)
 	s.SetElectionTimeout(500 * time.Millisecond)
 
+	s.Init()
+	s.AddPeer("2", "")
 	started := time.Now()
 	s.Start()
 	defer s.Stop()
-	s.AddPeer("2", "")
 	s.RequestVote(newRequestVoteRequest(s.Term()+1, "", 1, 1, true))
 
 	select {
 	case at := <-prevotes:
 		if waited := at.Sub(started); waited < s.ElectionTimeout() {
 			t.Fatalf("Server campaigned after %v, before its election timeout", waited)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Server did not campaign after its election timeout")
+	}
+}
+
+// A follower whose peers changed within an election timeout may not know all
+// of them yet, so its leader's pre-vote does not hurry its campaign.
+func TestServerFollowerWithNewPeersKeepsElectionTimeout(t *testing.T) {
+	prevotes := make(chan time.Time, 8)
+	transporter := &testTransporter{}
+	transporter.sendVoteRequestFunc = func(s Server, peer *Peer, req *RequestVoteRequest) *RequestVoteResponse {
+		prevotes <- time.Now()
+		return newRequestVoteResponse(s.Term(), false)
+	}
+	s := newTestServer("1", transporter)
+	s.SetHeartbeatInterval(10 * time.Millisecond)
+	s.SetElectionTimeout(500 * time.Millisecond)
+
+	s.Init()
+	s.AddPeer("ldr", "")
+	s.Start()
+	defer s.Stop()
+	s.AddPeer("3", "")
+
+	e0, _ := newLogEntry(nil, nil, 1, 2, &testCommand1{Val: "foo", I: 20})
+	s.AppendEntries(newAppendEntriesRequest(2, 0, 0, 0, "ldr", []*LogEntry{e0}))
+	heard := time.Now()
+	s.RequestVote(newRequestVoteRequest(3, "ldr", 1, 2, true))
+
+	select {
+	case at := <-prevotes:
+		if waited := at.Sub(heard); waited < s.ElectionTimeout() {
+			t.Fatalf("Server campaigned %v after its leader, before its election timeout", waited)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Server did not campaign after its election timeout")

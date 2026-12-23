@@ -136,6 +136,7 @@ type server struct {
 	// run, for the first follower loop after it.
 	resumed        bool
 	savedPeers     []string
+	peersChangedAt time.Time
 
 	stopped           chan bool
 	c                 chan *ev
@@ -394,6 +395,14 @@ func (s *server) hasPeers(names []string) bool {
 		}
 	}
 	return len(names) > 0
+}
+
+// peersUnchangedFor reports whether no peer was added or removed while
+// running in the last d.
+func (s *server) peersUnchangedFor(d time.Duration) bool {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	return time.Since(s.peersChangedAt) >= d
 }
 
 //--------------------------------------
@@ -798,7 +807,7 @@ func (s *server) followerLoop() {
 
 		case <-campaignSoon:
 			campaignSoon = nil
-			if s.promotable() && s.MemberCount() > 1 {
+			if s.promotable() && s.MemberCount() > 1 && s.peersUnchangedFor(electionTimeout) {
 				s.setState(Candidate)
 			}
 		}
@@ -1337,8 +1346,12 @@ func (s *server) AddPeer(name string, connectiongString string) error {
 			peer.startHeartbeat()
 		}
 
+		running := s.Running()
 		s.mutex.Lock()
 		s.peers[peer.Name] = peer
+		if running {
+			s.peersChangedAt = time.Now()
+		}
 		s.mutex.Unlock()
 
 		s.DispatchEvent(newEvent(AddPeerEventType, name, nil))
@@ -1382,8 +1395,12 @@ func (s *server) RemovePeer(name string) error {
 			}()
 		}
 
+		running := s.Running()
 		s.mutex.Lock()
 		delete(s.peers, name)
+		if running {
+			s.peersChangedAt = time.Now()
+		}
 		s.mutex.Unlock()
 
 		s.DispatchEvent(newEvent(RemovePeerEventType, name, nil))
