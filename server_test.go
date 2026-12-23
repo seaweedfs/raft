@@ -207,6 +207,7 @@ func TestServerResumedCampaignsAfterMissedHeartbeats(t *testing.T) {
 	}
 	e0, _ := newLogEntry(newLog(), nil, 1, 1, &testCommand1{Val: "foo", I: 20})
 	s := newTestServerWithLog("1", transporter, []*LogEntry{e0})
+	writeTestConf(s, "2")
 	s.SetHeartbeatInterval(10 * time.Millisecond)
 	s.SetElectionTimeout(5 * time.Second)
 
@@ -225,9 +226,9 @@ func TestServerResumedCampaignsAfterMissedHeartbeats(t *testing.T) {
 	}
 }
 
-// Peers added after Start may not be all of them yet, so a resumed server
-// that had none at Start waits the full election timeout before campaigning
-// rather than count a quorum among the few it knows.
+// A resumed server that starts with only some of the peers of its last run
+// waits the full election timeout before campaigning rather than count a
+// quorum among the few it knows.
 func TestServerResumedWithPeersAddedAfterStartWaitsElectionTimeout(t *testing.T) {
 	prevotes := make(chan time.Time, 8)
 	transporter := &testTransporter{}
@@ -237,13 +238,19 @@ func TestServerResumedWithPeersAddedAfterStartWaitsElectionTimeout(t *testing.T)
 	}
 	e0, _ := newLogEntry(newLog(), nil, 1, 1, &testCommand1{Val: "foo", I: 20})
 	s := newTestServerWithLog("1", transporter, []*LogEntry{e0})
+	writeTestConf(s, "2", "3", "4", "5")
 	s.SetHeartbeatInterval(10 * time.Millisecond)
 	s.SetElectionTimeout(500 * time.Millisecond)
 
+	s.Init()
+	s.AddPeer("2", "")
 	started := time.Now()
 	s.Start()
 	defer s.Stop()
-	s.AddPeer("2", "")
+	for _, name := range []string{"3", "4", "5"} {
+		time.Sleep(50 * time.Millisecond)
+		s.AddPeer(name, "")
+	}
 
 	select {
 	case at := <-prevotes:
@@ -367,7 +374,9 @@ func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
 	}
 	e0, _ := newLogEntry(newLog(), nil, 1, 1, &testCommand1{Val: "foo", I: 20})
 	for _, name := range names {
-		start(newTestServerWithLog(name, transporter, []*LogEntry{e0}))
+		s := newTestServerWithLog(name, transporter, []*LogEntry{e0})
+		writeTestConf(s, names...)
+		start(s)
 	}
 	defer func() {
 		for _, name := range names {

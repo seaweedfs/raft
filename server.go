@@ -132,10 +132,10 @@ type server struct {
 	// within an election timeout of it a pre-vote is denied (leader lease).
 	lastLeaderContact time.Time
 
-	// resumed is set when Start finds a saved log and peers added before it,
-	// which it takes as the whole membership, for the first follower loop
-	// after it.
-	resumed bool
+	// resumed is set when Start finds a saved log and every peer of the last
+	// run, for the first follower loop after it.
+	resumed        bool
+	savedPeers     []string
 
 	stopped           chan bool
 	c                 chan *ev
@@ -385,6 +385,17 @@ func (s *server) QuorumSize() int {
 	return (s.MemberCount() / 2) + 1
 }
 
+func (s *server) hasPeers(names []string) bool {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	for _, name := range names {
+		if name != s.name && s.peers[name] == nil {
+			return false
+		}
+	}
+	return len(names) > 0
+}
+
 //--------------------------------------
 // Election timeout
 //--------------------------------------
@@ -480,7 +491,7 @@ func (s *server) Start() error {
 		// if no AEs received.
 	} else {
 		s.debugln("start from previous saved state")
-		s.resumed = s.MemberCount() > 1
+		s.resumed = s.hasPeers(s.savedPeers)
 	}
 
 	debugln(s.GetState())
@@ -1777,6 +1788,11 @@ func (s *server) readConf() error {
 	}
 
 	s.log.updateCommitIndex(conf.CommitIndex)
+
+	s.savedPeers = nil
+	for _, peer := range conf.Peers {
+		s.savedPeers = append(s.savedPeers, peer.Name)
+	}
 
 	// Load persisted currentTerm and votedFor from conf for backwards
 	// compatibility. These will be overridden by the state file if present.
