@@ -1,9 +1,11 @@
 package raft
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/ioutil"
 	"os"
+	"path"
 	"time"
 )
 
@@ -99,6 +101,21 @@ func newTestServerWithLog(name string, transporter Transporter, entries []*LogEn
 	}
 	f.Close()
 	return server
+}
+
+// writeTestConf leaves the conf of an earlier run with these peers.
+func writeTestConf(s Server, peers ...string) {
+	conf := &Config{}
+	for _, name := range peers {
+		conf.Peers = append(conf.Peers, &Peer{Name: name})
+	}
+	b, err := json.Marshal(conf)
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(path.Join(s.Path(), "conf"), b, 0600); err != nil {
+		panic(err)
+	}
 }
 
 func newTestCluster(names []string, transporter Transporter, lookup map[string]Server) []Server {

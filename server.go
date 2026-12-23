@@ -132,6 +132,13 @@ type server struct {
 	// within an election timeout of it a pre-vote is denied (leader lease).
 	lastLeaderContact time.Time
 
+	// resumed is set when Start finds a saved log and every peer of the last
+	// run, for the first follower loop after it.
+	resumed           bool
+	savedPeers        []string
+	missingSavedPeers bool
+	peersChangedAt    time.Time
+
 	stopped           chan bool
 	c                 chan *ev
 	electionTimeout   time.Duration
@@ -380,6 +387,33 @@ func (s *server) QuorumSize() int {
 	return (s.MemberCount() / 2) + 1
 }
 
+func (s *server) hasPeers(names []string) bool {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	for _, name := range names {
+		if name != s.name && s.peers[name] == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// peersUnchangedFor reports whether no peer was added or removed while
+// running in the last d.
+func (s *server) peersUnchangedFor(d time.Duration) bool {
+	s.mutex.RLock()
+	defer s.mutex.RUnlock()
+	return time.Since(s.peersChangedAt) >= d
+}
+
+// notePeersChanged records a peer change made while running. The caller
+// holds s.mutex.
+func (s *server) notePeersChanged() {
+	if s.state != Stopped && s.state != Initialized {
+		s.peersChangedAt = time.Now()
+	}
+}
+
 //--------------------------------------
 // Election timeout
 //--------------------------------------
@@ -463,6 +497,7 @@ func (s *server) Start() error {
 	// because it is closed at `Stop`.
 	s.stopped = make(chan bool)
 	s.setState(Follower)
+	s.missingSavedPeers = !s.hasPeers(s.savedPeers)
 
 	// If no log entries exist then
 	// 1. wait for AEs from another node
@@ -475,6 +510,7 @@ func (s *server) Start() error {
 		// if no AEs received.
 	} else {
 		s.debugln("start from previous saved state")
+		s.resumed = len(s.savedPeers) > 0 && !s.missingSavedPeers
 	}
 
 	debugln(s.GetState())
@@ -715,6 +751,16 @@ func (s *server) followerLoop() {
 	electionTimeout := s.ElectionTimeout()
 	timeoutChan := afterBetween(s.ElectionTimeout(), s.ElectionTimeout()*2)
 
+	// A server back from a restart may be the leader the others still wait
+	// on, so it campaigns once it misses a few heartbeats; a live leader keeps
+	// its place through the pre-vote.
+	heartbeat := s.HeartbeatInterval()
+	var campaignSoon <-chan time.Time
+	if s.resumed && 2*heartbeat < electionTimeout {
+		campaignSoon = afterBetween(2*heartbeat, 4*heartbeat)
+	}
+	s.resumed = false
+
 	for s.State() == Follower {
 		s.maybeTakeSnapshot()
 		var err error
@@ -745,6 +791,15 @@ func (s *server) followerLoop() {
 				e.returnValue, update = s.processAppendEntriesRequest(req)
 			case *RequestVoteRequest:
 				e.returnValue, update = s.processRequestVoteRequest(req)
+				// Our leader asking for a vote past its term no longer leads,
+				// most likely after a restart. One of us who kept running
+				// takes over soon instead of waiting out its lease.
+				if req.Prevote && s.leader != "" && req.CandidateName == s.leader && req.Term > s.currentTerm {
+					s.leader = ""
+					s.DispatchEvent(newEvent(LeaderChangeEventType, s.leader, req.CandidateName))
+					heartbeat = s.HeartbeatInterval()
+					campaignSoon = afterBetween(2*heartbeat, 4*heartbeat)
+				}
 			case *SnapshotRequest:
 				e.returnValue = s.processSnapshotRequest(req)
 			default:
@@ -760,6 +815,12 @@ func (s *server) followerLoop() {
 			} else {
 				update = true
 			}
+
+		case <-campaignSoon:
+			campaignSoon = nil
+			if s.promotable() && s.MemberCount() > 1 && !s.missingSavedPeers && s.peersUnchangedFor(s.ElectionTimeout()) {
+				s.setState(Candidate)
+			}
 		}
 
 		// Converts to candidate if election timeout elapses without either:
@@ -768,6 +829,7 @@ func (s *server) followerLoop() {
 		if update {
 			since = time.Now()
 			timeoutChan = afterBetween(s.ElectionTimeout(), s.ElectionTimeout()*2)
+			campaignSoon = nil
 		}
 	}
 }
@@ -1297,6 +1359,7 @@ func (s *server) AddPeer(name string, connectiongString string) error {
 
 		s.mutex.Lock()
 		s.peers[peer.Name] = peer
+		s.notePeersChanged()
 		s.mutex.Unlock()
 
 		s.DispatchEvent(newEvent(AddPeerEventType, name, nil))
@@ -1342,6 +1405,7 @@ func (s *server) RemovePeer(name string) error {
 
 		s.mutex.Lock()
 		delete(s.peers, name)
+		s.notePeersChanged()
 		s.mutex.Unlock()
 
 		s.DispatchEvent(newEvent(RemovePeerEventType, name, nil))
@@ -1746,6 +1810,11 @@ func (s *server) readConf() error {
 	}
 
 	s.log.updateCommitIndex(conf.CommitIndex)
+
+	s.savedPeers = nil
+	for _, peer := range conf.Peers {
+		s.savedPeers = append(s.savedPeers, peer.Name)
+	}
 
 	// Load persisted currentTerm and votedFor from conf for backwards
 	// compatibility. These will be overridden by the state file if present.
