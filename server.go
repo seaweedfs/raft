@@ -406,6 +406,14 @@ func (s *server) peersUnchangedFor(d time.Duration) bool {
 	return time.Since(s.peersChangedAt) >= d
 }
 
+// notePeersChanged records a peer change made while running. The caller
+// holds s.mutex.
+func (s *server) notePeersChanged() {
+	if s.state != Stopped && s.state != Initialized {
+		s.peersChangedAt = time.Now()
+	}
+}
+
 //--------------------------------------
 // Election timeout
 //--------------------------------------
@@ -1348,12 +1356,9 @@ func (s *server) AddPeer(name string, connectiongString string) error {
 			peer.startHeartbeat()
 		}
 
-		running := s.Running()
 		s.mutex.Lock()
 		s.peers[peer.Name] = peer
-		if running {
-			s.peersChangedAt = time.Now()
-		}
+		s.notePeersChanged()
 		s.mutex.Unlock()
 
 		s.DispatchEvent(newEvent(AddPeerEventType, name, nil))
@@ -1397,12 +1402,9 @@ func (s *server) RemovePeer(name string) error {
 			}()
 		}
 
-		running := s.Running()
 		s.mutex.Lock()
 		delete(s.peers, name)
-		if running {
-			s.peersChangedAt = time.Now()
-		}
+		s.notePeersChanged()
 		s.mutex.Unlock()
 
 		s.DispatchEvent(newEvent(RemovePeerEventType, name, nil))
