@@ -384,9 +384,19 @@ func TestServerFollowerWithIncompletePeersKeepsElectionTimeout(t *testing.T) {
 	}
 }
 
-// A leader that restarts at once is replaced by one of the servers that kept
-// running within a few heartbeats, well inside the election timeout.
+// A leader that is killed and restarts at once is replaced by one of the
+// servers that kept running within a few heartbeats, well inside the election
+// timeout.
 func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
+	testLeaderReplacedSoon(t, true)
+}
+
+// So is a leader that stops and stays away.
+func TestServerStoppedLeaderReplacedSoon(t *testing.T) {
+	testLeaderReplacedSoon(t, false)
+}
+
+func testLeaderReplacedSoon(t *testing.T, killedAndRestarted bool) {
 	var mu sync.Mutex
 	lookup := map[string]Server{}
 	leaders := map[string]string{}
@@ -397,6 +407,9 @@ func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
 	}
 	transporter := &testTransporter{}
 	transporter.sendVoteRequestFunc = func(s Server, p *Peer, req *RequestVoteRequest) *RequestVoteResponse {
+		if killedAndRestarted && s.State() == Stopped {
+			return nil
+		}
 		if to := peer(p.Name); to != nil {
 			return to.RequestVote(req)
 		}
@@ -477,15 +490,16 @@ func TestServerRestartedLeaderReplacedSoon(t *testing.T) {
 		}
 	}
 	old.Stop()
-	restarted := newTestServerWithPath(old.Name(), transporter, old.Path())
-	restartedAt := time.Now()
-	start(restarted)
+	stoppedAt := time.Now()
+	if killedAndRestarted {
+		start(newTestServerWithPath(old.Name(), transporter, old.Path()))
+	}
 
 	leader := waitForLeader(electionTimeout / 2)
 	if leader.Name() == old.Name() {
 		t.Fatalf("The restarted server led again; a server that kept running should take over")
 	}
-	t.Logf("%s took over from restarted %s in %v", leader.Name(), old.Name(), time.Since(restartedAt))
+	t.Logf("%s took over from %s in %v", leader.Name(), old.Name(), time.Since(stoppedAt))
 }
 
 // A pre-vote under a term that is not newer than ours is denied.

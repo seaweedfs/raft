@@ -980,6 +980,7 @@ func (s *server) leaderLoop() {
 				peer.stopHeartbeat(false)
 			}
 			s.setState(Stopped)
+			s.askPeersToTakeOver()
 			return
 
 		case <-s.electionTimeoutChanged:
@@ -1026,6 +1027,23 @@ func (s *server) leaderLoop() {
 	}
 
 	s.syncedPeer = nil
+}
+
+// askPeersToTakeOver sends the peers the pre-vote of a leader that no longer
+// leads, on which they campaign soon. It comes after the last heartbeat,
+// which would have them follow this server again.
+func (s *server) askPeersToTakeOver() {
+	lastLogIndex, lastLogTerm := s.log.lastInfo()
+	var wg sync.WaitGroup
+	for _, peer := range s.peers {
+		req := newRequestVoteRequest(s.currentTerm+1, s.name, lastLogIndex, lastLogTerm, true)
+		wg.Add(1)
+		go func(peer *Peer) {
+			defer wg.Done()
+			peer.sendVoteRequest(req, make(chan *RequestVoteResponse, 1))
+		}(peer)
+	}
+	wg.Wait()
 }
 
 func (s *server) snapshotLoop() {
