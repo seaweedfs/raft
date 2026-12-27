@@ -138,6 +138,9 @@ type server struct {
 	savedPeers        []string
 	missingSavedPeers bool
 	peersChangedAt    time.Time
+	// Until then, after its leader asked it to take over, this server tries
+	// again soon when it is refused a vote.
+	hurryUntil time.Time
 
 	stopped           chan bool
 	c                 chan *ev
@@ -799,6 +802,7 @@ func (s *server) followerLoop() {
 					s.DispatchEvent(newEvent(LeaderChangeEventType, s.leader, req.CandidateName))
 					heartbeat = s.HeartbeatInterval()
 					campaignSoon = afterBetween(2*heartbeat, 4*heartbeat)
+					s.hurryUntil = time.Now().Add(s.ElectionTimeout())
 				}
 			case *SnapshotRequest:
 				e.returnValue = s.processSnapshotRequest(req)
@@ -923,6 +927,9 @@ func (s *server) candidateLoop() {
 				s.debugln("server.candidate.vote.granted: ", votesGranted)
 				votesFrom[resp.peer] = true
 				votesGranted++
+			} else if time.Now().Before(s.hurryUntil) {
+				heartbeat := s.HeartbeatInterval()
+				timeoutChan = afterBetween(2*heartbeat, 4*heartbeat)
 			}
 
 		case e := <-s.c:

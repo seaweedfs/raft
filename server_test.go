@@ -305,6 +305,51 @@ func TestServerFollowerTakesOverFromLeaderAskingForVote(t *testing.T) {
 	}
 }
 
+// Followers asked to take over may campaign at the same time and split the
+// vote, so one that is refused tries again soon, for an election timeout.
+func TestServerRefusedTakeoverTriesAgainSoon(t *testing.T) {
+	prevotes := make(chan time.Time, 64)
+	transporter := &testTransporter{}
+	transporter.sendVoteRequestFunc = func(s Server, peer *Peer, req *RequestVoteRequest) *RequestVoteResponse {
+		prevotes <- time.Now()
+		return newRequestVoteResponse(s.Term(), false)
+	}
+	s := newTestServer("1", transporter)
+	s.SetHeartbeatInterval(10 * time.Millisecond)
+	s.SetElectionTimeout(500 * time.Millisecond)
+
+	s.Init()
+	s.AddPeer("ldr", "")
+	s.Start()
+	defer s.Stop()
+
+	e0, _ := newLogEntry(nil, nil, 1, 2, &testCommand1{Val: "foo", I: 20})
+	s.AppendEntries(newAppendEntriesRequest(2, 0, 0, 0, "ldr", []*LogEntry{e0}))
+	s.RequestVote(newRequestVoteRequest(3, "ldr", 1, 2, true))
+	first := <-prevotes
+	soon := 0
+	for {
+		last := first
+		select {
+		case last = <-prevotes:
+		case <-time.After(5 * time.Second):
+			t.Fatal("Candidate gave up")
+		}
+		if last.Sub(first) > s.ElectionTimeout() {
+			break
+		}
+		soon++
+	}
+	if soon < 3 {
+		t.Fatalf("Candidate tried again %d times within an election timeout", soon)
+	}
+	select {
+	case <-prevotes:
+		t.Fatal("Candidate still hurries after an election timeout")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 // A pre-vote only tells a follower its leader is gone when it names the
 // leader the follower knows; with no leader known it changes nothing.
 func TestServerPrevoteWithoutKnownLeaderKeepsElectionTimeout(t *testing.T) {
